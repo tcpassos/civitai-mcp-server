@@ -209,11 +209,12 @@ export class TrpcClient {
    * throws: a search must run at the site default rather than fail or widen.
    * An HTTP request on the env fallback key gets no level: that key is the
    * deployment's account, whose preference is not the caller's. Requires
-   * FORWARD_USER_BROWSING_LEVEL and a Cloudflare-fronted request.
+   * FORWARD_USER_BROWSING_LEVEL and a Cloudflare-fronted request, or
+   * LOCAL_USER_BROWSING_LEVEL on the caller's own machine.
    */
   async getBrowsingLevel(): Promise<number | undefined> {
     const key = this.auth.apiKey;
-    if (!key || !this.auth.keyIsCaller || !this.auth.regionKnown()) return undefined;
+    if (!key || !this.auth.mayUseOwnLevel()) return undefined;
     const cacheKey = JSON.stringify([key, this.auth.regionHeaders]);
     const hit = browsingLevelCache.get(cacheKey);
     if (hit && hit.expires > Date.now()) return hit.level;

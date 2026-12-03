@@ -86,6 +86,26 @@ const ConfigSchema = z.object({
     .union([z.boolean(), z.string()])
     .default(false)
     .transform((v) => v === true || v === 'true' || v === '1'),
+  /**
+   * The server runs on its user's own machine: spawned over stdio, or over HTTP
+   * reached only from that machine. Default OFF. When on, searches use the
+   * browsing level of the account whose key makes the call, with no region
+   * headers needed: the site sees that machine's own address. The key must still
+   * be the caller's (see AuthContext.keyIsCaller). Not for a shared deployment.
+   */
+  localUserBrowsingLevel: z
+    .union([z.boolean(), z.string()])
+    .default(false)
+    .transform((v) => v === true || v === 'true' || v === '1'),
+  /**
+   * Register the Browse tools only (search and read, no account action). Default
+   * OFF. For an agent that should search with a key but never post, comment,
+   * react or send a message.
+   */
+  browseOnly: z
+    .union([z.boolean(), z.string()])
+    .default(false)
+    .transform((v) => v === true || v === 'true' || v === '1'),
 });
 
 const PUBLIC_SITES = new Set(['civitai.com', 'civitai.red']);
@@ -119,6 +139,8 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     publicBaseUrl: env.PUBLIC_BASE_URL,
     oauthEnabled: env.OAUTH_ENABLED,
     forwardUserBrowsingLevel: env.FORWARD_USER_BROWSING_LEVEL,
+    localUserBrowsingLevel: env.LOCAL_USER_BROWSING_LEVEL,
+    browseOnly: env.CIVITAI_BROWSE_ONLY,
   }));
 }
 

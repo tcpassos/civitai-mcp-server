@@ -384,3 +384,64 @@ describe('hosted shape: in-cluster API URL, switch default', () => {
     expect(sent.filter((c) => c.url.includes('/api/v1/'))).toHaveLength(3);
   });
 });
+
+describe('LOCAL_USER_BROWSING_LEVEL: the server on the user own machine', () => {
+  const LOCAL = { CIVITAI_API_URL: 'https://x.test', LOCAL_USER_BROWSING_LEVEL: 'true' };
+
+  it('stdio with the env key -> the level of that account, no region header needed', async () => {
+    const s = buildServices(parseConfig({ ...LOCAL, CIVITAI_API_KEY: 'mine', MCP_TRANSPORT: 'stdio' }));
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 7 });
+    await run('search_images', s);
+    await run('get_image', s, { ids: [10] });
+    expect(gets.map((g) => g.params.browsingLevel)).toEqual([7, 7]);
+    expect(s.auth.regionHeaders).toEqual({});
+  });
+
+  it('HTTP with the key on the request -> the level of that account', async () => {
+    const s = servicesFromHeaders(parseConfig(LOCAL), { authorization: 'Bearer k' });
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 3 });
+    await run('search_images', s);
+    expect(gets[0]!.params.browsingLevel).toBe(3);
+  });
+
+  it('still never wider than the account: showNsfw off -> PG, level masked to 31', async () => {
+    const off = buildServices(parseConfig({ ...LOCAL, CIVITAI_API_KEY: 'a', MCP_TRANSPORT: 'stdio' }));
+    const first = stub(off, { showNsfw: false, browsingLevel: 31 });
+    await run('search_images', off);
+    expect(first.gets[0]!.params.browsingLevel).toBe(1);
+    vi.restoreAllMocks();
+    const wide = buildServices(parseConfig({ ...LOCAL, CIVITAI_API_KEY: 'b', MCP_TRANSPORT: 'stdio' }));
+    const second = stub(wide, { showNsfw: true, browsingLevel: 63 });
+    await run('search_images', wide);
+    expect(second.gets[0]!.params.browsingLevel).toBe(31);
+  });
+
+  it('HTTP on the env fallback key -> no level: that key is not the caller', async () => {
+    const s = servicesFromHeaders(parseConfig({ ...LOCAL, CIVITAI_API_KEY: 'deployment' }), {});
+    const { trpc, gets } = stub(s, { showNsfw: true, browsingLevel: 31 });
+    await run('search_images', s);
+    expect(trpc).not.toHaveBeenCalled();
+    expect(gets[0]!.params.browsingLevel).toBeUndefined();
+  });
+
+  it('no key -> no level', async () => {
+    const s = buildServices(parseConfig({ ...LOCAL, MCP_TRANSPORT: 'stdio' }));
+    const { trpc, gets } = stub(s, { showNsfw: true, browsingLevel: 31 });
+    await run('search_images', s);
+    expect(trpc).not.toHaveBeenCalled();
+    expect(gets[0]!.params.browsingLevel).toBeUndefined();
+  });
+});
+
+describe('image reads ask for flat generation data', () => {
+  it('search_images and get_image send flatMeta with withMeta', async () => {
+    const s = svc();
+    const { gets } = stub(s, null);
+    await run('search_images', s);
+    await run('get_image', s, { ids: [10] });
+    expect(gets.map((g) => [g.params.withMeta, g.params.flatMeta])).toEqual([
+      [true, true],
+      [true, true],
+    ]);
+  });
+});

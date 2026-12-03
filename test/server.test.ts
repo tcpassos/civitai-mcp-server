@@ -44,3 +44,20 @@ describe('probeImageSize', () => {
     expect(probeImageSize(Buffer.from([0x00, 0x01, 0x02, 0x03]))).toEqual({});
   });
 });
+
+describe('CIVITAI_BROWSE_ONLY', () => {
+  it('registers the Browse tools and nothing else', () => {
+    const { toolCount, catalog } = createServer(parseConfig({ CIVITAI_BROWSE_ONLY: 'true' }));
+    expect(toolCount).toBe(7);
+    expect(catalog.map((t) => t.name).sort()).toEqual([
+      'get_image',
+      'get_model',
+      'get_model_version',
+      'list_enums',
+      'search_creators',
+      'search_images',
+      'search_models',
+    ]);
+    expect(catalog.every((t) => t.auth === 'public')).toBe(true);
+  });
+});

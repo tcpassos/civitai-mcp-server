@@ -263,6 +263,7 @@ export const browseTools: ToolModule = (reg) => {
         sort: sort ?? 'Most Reactions',
         period: period ?? 'AllTime',
         withMeta: true,
+        flatMeta: true,
         query: args.query,
         modelId: args.modelId,
         modelVersionId: args.modelVersionId,
@@ -313,6 +314,9 @@ export const browseTools: ToolModule = (reg) => {
           const data = await rest.get<{ items?: ImageLite[] }>('/images', {
             imageId: id,
             withMeta: true,
+            // Without it a lookup by id nests the generation data one level down
+            // (meta.meta), where formatImageDetail does not read it.
+            flatMeta: true,
             browsingLevel,
           });
           const item = data.items?.[0];

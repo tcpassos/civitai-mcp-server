@@ -19,6 +19,7 @@ export class AuthContext {
   readonly keyIsCaller: boolean;
   /** Region headers of the incoming request, forwarded unchanged on every site call. Empty when FORWARD_USER_BROWSING_LEVEL is off. */
   readonly regionHeaders: Record<string, string>;
+  private readonly localUser: boolean;
   private readonly configUserId: number | undefined;
   private cachedSelfId: number | undefined;
 
@@ -27,12 +28,22 @@ export class AuthContext {
     this.apiKey = requestKey ?? config.apiKey;
     this.keyIsCaller = !!requestKey || (config.transport === 'stdio' && !!config.apiKey);
     this.regionHeaders = config.forwardUserBrowsingLevel ? regionHeaders : {};
+    this.localUser = config.localUserBrowsingLevel;
     this.configUserId = config.userId;
   }
 
   /** Whether the request arrived through Cloudflare with the switch on. */
   regionKnown(): boolean {
     return !!this.regionHeaders['cf-ipcountry'];
+  }
+
+  /**
+   * Whether searches may use the caller's own browsing level: the key is the
+   * caller's, and either the request's region is known or the server runs on
+   * the caller's own machine (LOCAL_USER_BROWSING_LEVEL).
+   */
+  mayUseOwnLevel(): boolean {
+    return this.keyIsCaller && (this.localUser || this.regionKnown());
   }
 
   /** Whether an API key is available for authenticated calls. */
