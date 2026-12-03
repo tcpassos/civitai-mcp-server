@@ -217,8 +217,35 @@ export interface ImageLite {
   };
 }
 
-/** Full image detail with generation metadata. */
-export function formatImageDetail(img: ImageLite, siteUrl: string): string {
+/** A model the site links to an image, as `image.getGenerationData` lists it. */
+export interface ImageResource {
+  modelId?: number;
+  modelName?: string;
+  modelType?: string;
+  modelVersionId?: number;
+  versionId?: number;
+  versionName?: string;
+  baseModel?: string;
+  strength?: number | null;
+}
+
+function formatImageResource(r: ImageResource): string {
+  const version = r.modelVersionId ?? r.versionId;
+  const name = `${r.modelName ?? 'Unnamed model'}${r.versionName ? ` (${r.versionName})` : ''}`;
+  const parts = [`${r.modelType ?? 'Resource'}: ${name}`];
+  if (r.baseModel) parts.push(`base ${r.baseModel}`);
+  if (r.modelId) parts.push(`modelId=${r.modelId}`);
+  if (version) parts.push(`modelVersionId=${version}`);
+  if (typeof r.strength === 'number') parts.push(`weight=${r.strength}`);
+  return `  - ${parts.join(', ')}`;
+}
+
+/**
+ * Full image detail with generation metadata. `linked` is what the site links
+ * to the image (its page's resource list); REST often leaves it out, so the
+ * caller reads it separately. When given, it replaces the ids in the metadata.
+ */
+export function formatImageDetail(img: ImageLite, siteUrl: string, linked: ImageResource[] = []): string {
   const stats = img.stats ?? {};
   const lines = [
     `# Image ID: ${img.id}`,
@@ -241,7 +268,7 @@ export function formatImageDetail(img: ImageLite, siteUrl: string): string {
     if (img.meta.seed) params.push(`Seed: ${img.meta.seed}`);
     if (img.meta.Model) params.push(`Model: ${img.meta.Model}`);
     if (params.length) lines.push(params.join('  |  '));
-    if (img.meta.civitaiResources?.length) {
+    if (!linked.length && img.meta.civitaiResources?.length) {
       lines.push('Resources:');
       for (const r of img.meta.civitaiResources) {
         const vid = r.modelVersionId ?? r.versionId;
@@ -249,6 +276,9 @@ export function formatImageDetail(img: ImageLite, siteUrl: string): string {
       }
     }
     lines.push('');
+  }
+  if (linked.length) {
+    lines.push('## Resources used', ...linked.map(formatImageResource), '');
   }
   if (img.postId) lines.push(`Post: ${siteUrl}/posts/${img.postId}`);
   if (img.url) lines.push(`Full image: ${img.url}`);

@@ -243,7 +243,9 @@ describe('FORWARD_USER_BROWSING_LEVEL off (the default)', () => {
     await run('search_images', s);
     await run('search_models', s);
     await run('get_image', s, { ids: [1] });
-    expect(trpc).not.toHaveBeenCalled();
+    // get_image reads the image's linked resources with the caller's key; the
+    // level lookup is what must not happen.
+    expect(trpc.mock.calls.map((c) => c[0])).toEqual(['image.getGenerationData']);
     expect(gets[0]!.params.browsingLevel).toBeUndefined();
     expect(gets[1]!.params).not.toHaveProperty('nsfw');
     expect(gets[2]!.params.browsingLevel).toBeUndefined();

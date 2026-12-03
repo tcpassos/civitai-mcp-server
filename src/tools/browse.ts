@@ -10,6 +10,7 @@ import {
   modelAirUrns,
   type ModelLite,
   type ImageLite,
+  type ImageResource,
 } from '../lib/format.js';
 import { allowsAllLevels, TrpcError, type TrpcClient } from '../client/trpc.js';
 import type { AuthContext } from '../client/auth.js';
@@ -103,6 +104,25 @@ async function imageGetFallback(
     return { kind: 'processing', image: { id, ingestion: image.ingestion as string, postId } };
   }
   return image.ingestion === 'Scanned' ? { kind: 'hidden' } : null;
+}
+
+/**
+ * The models the site links to an image: what its page lists as resources.
+ * REST `/images` often returns none of them (empty `modelVersionIds`, no
+ * `civitaiResources`), so the checkpoint and LoRAs would be missing from the
+ * answer. Best effort: any failure leaves the image without the list.
+ *
+ * Only with the caller's own key, as `imageGetFallback`: an anonymous call
+ * stays on REST alone.
+ */
+async function linkedResources(id: number, trpc: TrpcClient, auth: AuthContext): Promise<ImageResource[]> {
+  if (!auth.keyIsCaller) return [];
+  try {
+    const data = await trpc.call<{ resources?: unknown } | null>('image.getGenerationData', { id }, 'GET');
+    return Array.isArray(data?.resources) ? (data.resources as ImageResource[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 export const browseTools: ToolModule = (reg) => {
@@ -306,7 +326,7 @@ export const browseTools: ToolModule = (reg) => {
         async (
           id
         ): Promise<
-          | { image: ImageLite }
+          | { image: ImageLite; resources: ImageResource[] }
           | { processing: ProcessingImage }
           | { blocked: BlockedImage }
           | { failed: FailedImage }
@@ -320,7 +340,7 @@ export const browseTools: ToolModule = (reg) => {
             browsingLevel,
           });
           const item = data.items?.[0];
-          if (item) return { image: item };
+          if (item) return { image: item, resources: await linkedResources(id, trpc, auth) };
           const fallback = await imageGetFallback(id, trpc, auth);
           if (fallback?.kind === 'processing') return { processing: fallback.image };
           if (fallback?.kind === 'blocked') return { blocked: fallback.image };
@@ -345,7 +365,7 @@ export const browseTools: ToolModule = (reg) => {
       const errors: Array<{ id: number; error: string }> = [];
       for (const r of results) {
         if (!r.ok) errors.push({ id: r.item, error: r.error });
-        else if ('image' in r.value) blocks.push(formatImageDetail(r.value.image, config.webUrl));
+        else if ('image' in r.value) blocks.push(formatImageDetail(r.value.image, config.webUrl, r.value.resources));
         else if ('processing' in r.value) processing.push(r.value.processing);
         else if ('blocked' in r.value) blocked.push(r.value.blocked);
         else failed.push(r.value.failed);

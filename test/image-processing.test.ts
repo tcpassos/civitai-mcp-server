@@ -308,6 +308,42 @@ describe('get_image reports blocked and failed images as their own state', () =>
     expect(textOf(res)).not.toContain('failed processing');
   });
 
+  it('a ready image lists the models the site links to it', async () => {
+    const s = callerKey();
+    vi.spyOn(s.rest, 'get').mockResolvedValue({
+      items: [{ id: 7406, url: 'https://img.test/7406.png', modelVersionIds: [], meta: { prompt: 'a cat' } }],
+    } as never);
+    vi.spyOn(s.trpc, 'call').mockImplementation(async (procedure: string) => {
+      if (procedure !== 'image.getGenerationData') return null as never;
+      return {
+        resources: [
+          { modelId: 11, modelName: 'Janima', modelType: 'Checkpoint', versionId: 22, modelVersionId: 22, versionName: 'v1.0', baseModel: 'Anima', strength: null },
+          { modelId: 33, modelName: 'Ink', modelType: 'LORA', modelVersionId: 44, versionName: 'v2', baseModel: 'Anima', strength: 0.8 },
+        ],
+      } as never;
+    });
+    const text = textOf(await run('get_image', s, { ids: [7406] }));
+    expect(text).toContain('## Resources used');
+    expect(text).toContain('  - Checkpoint: Janima (v1.0), base Anima, modelId=11, modelVersionId=22');
+    expect(text).toContain('  - LORA: Ink (v2), base Anima, modelId=33, modelVersionId=44, weight=0.8');
+  });
+
+  it('with no API key the linked resources are not read', async () => {
+    const s = buildServices(parseConfig({ CIVITAI_API_URL: 'https://x.test' }));
+    const call = vi.spyOn(s.trpc, 'call');
+    vi.spyOn(s.rest, 'get').mockResolvedValue({ items: [{ id: 7408, meta: {} }] } as never);
+    await run('get_image', s, { ids: [7408] });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('a ready image whose resource lookup fails is returned without the list', async () => {
+    const s = callerKey();
+    stub(s, [7407], {});
+    const text = textOf(await run('get_image', s, { ids: [7407] }));
+    expect(text).toContain('https://img.test/7407.png');
+    expect(text).not.toContain('Resources used');
+  });
+
   it('mixed batch: ready, processing, blocked and failed each land in their own section', async () => {
     const s = callerKey();
     const { imageGets } = stub(s, [7411], {
