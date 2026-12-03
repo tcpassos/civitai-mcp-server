@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -332,7 +332,20 @@ async function main(): Promise<void> {
 // Only auto-start when run as the entry point (node dist/index.js), not when
 // imported (e.g. tests importing `createApp`), so importing this module never
 // binds a port or registers signal handlers as a side effect.
-const isEntrypoint = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+// Node gives this module the real path of its file. When the script was started
+// through a symbolic link, argv[1] is the link: compare the real paths, or the
+// server would exit at once without a word.
+function isEntryScript(script: string | undefined): boolean {
+  if (script === undefined) return false;
+  let real = script;
+  try {
+    real = realpathSync(script);
+  } catch {
+    // Not a path that exists: compare it as given.
+  }
+  return import.meta.url === pathToFileURL(real).href;
+}
+const isEntrypoint = isEntryScript(process.argv[1]);
 if (isEntrypoint) {
   main().catch((err) => {
     process.stderr.write(`Fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
