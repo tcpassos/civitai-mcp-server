@@ -119,6 +119,17 @@ function withWebUrl(c: z.infer<typeof ConfigSchema>): Config {
   return { ...c, webUrl: isPublicSite ? api.origin : FALLBACK_WEB_URL };
 }
 
+/**
+ * The key a launcher passed, or undefined when it passed none. A client config
+ * that fills the key from a variable (`"CIVITAI_API_KEY": "${CIVITAI_TOKEN}"`)
+ * hands over an empty string, or the placeholder itself, when that variable is
+ * not set: both mean "no key", not a bad one.
+ */
+function keyFromEnv(value: string | undefined): string | undefined {
+  const key = value?.trim();
+  return !key || /^\$\{[^}]*\}$/.test(key) ? undefined : key;
+}
+
 export type Config = z.infer<typeof ConfigSchema> & { webUrl: string };
 
 /**
@@ -129,7 +140,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
   return withWebUrl(ConfigSchema.parse({
     apiUrl: env.CIVITAI_API_URL,
     webUrl: env.CIVITAI_WEB_URL,
-    apiKey: env.CIVITAI_API_KEY,
+    apiKey: keyFromEnv(env.CIVITAI_API_KEY),
     transport: env.MCP_TRANSPORT,
     port: env.PORT,
     userId: env.CIVITAI_USER_ID,

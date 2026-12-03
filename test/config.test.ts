@@ -132,3 +132,13 @@ describe('AuthContext key resolution', () => {
     expect(new AuthContext(config, undefined).getCachedSelfId()).toBe(55);
   });
 });
+
+describe('CIVITAI_API_KEY filled from an unset variable', () => {
+  it('an empty value or an unexpanded placeholder is no key', () => {
+    expect(parseConfig({ CIVITAI_API_KEY: '' }).apiKey).toBeUndefined();
+    expect(parseConfig({ CIVITAI_API_KEY: '  ' }).apiKey).toBeUndefined();
+    expect(parseConfig({ CIVITAI_API_KEY: '${CIVITAI_TOKEN}' }).apiKey).toBeUndefined();
+    expect(parseConfig({ CIVITAI_API_KEY: '${CIVITAI_TOKEN:-}' }).apiKey).toBeUndefined();
+    expect(parseConfig({ CIVITAI_API_KEY: ' abc ' }).apiKey).toBe('abc');
+  });
+});
