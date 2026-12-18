@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 /**
@@ -44,6 +45,12 @@ const ConfigSchema = z.object({
     .optional()
     .transform((u) => (u ? u.replace(/\/+$/, '') : u)),
   apiKey: z.string().min(1).optional(),
+  /**
+   * A file that holds the key, read again on every request, for a server on the
+   * user's own machine (stdio). Used when CIVITAI_API_KEY is unset, so a key the
+   * user saves later takes effect without restarting the server. Ignored over HTTP.
+   */
+  apiKeyFile: z.string().min(1).optional(),
   transport: TransportEnum.default('http'),
   port: z.coerce.number().int().positive().default(3100),
   userId: z.coerce.number().int().positive().optional(),
@@ -130,6 +137,21 @@ function keyFromEnv(value: string | undefined): string | undefined {
   return !key || /^\$\{[^}]*\}$/.test(key) ? undefined : key;
 }
 
+/**
+ * The key a stdio server finds when it has none from the environment: the
+ * trimmed first line of CIVITAI_API_KEY_FILE, or undefined when that file is
+ * unset, missing, unreadable or empty. Never throws, never logs the value.
+ */
+export function keyFromFile(config: Pick<Config, 'transport' | 'apiKeyFile'>): string | undefined {
+  if (config.transport !== 'stdio' || !config.apiKeyFile) return undefined;
+  try {
+    const first = readFileSync(config.apiKeyFile, 'utf8').split(/\r?\n/, 1)[0];
+    return keyFromEnv(first);
+  } catch {
+    return undefined;
+  }
+}
+
 export type Config = z.infer<typeof ConfigSchema> & { webUrl: string };
 
 /**
@@ -141,6 +163,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     apiUrl: env.CIVITAI_API_URL,
     webUrl: env.CIVITAI_WEB_URL,
     apiKey: keyFromEnv(env.CIVITAI_API_KEY),
+    apiKeyFile: keyFromEnv(env.CIVITAI_API_KEY_FILE),
     transport: env.MCP_TRANSPORT,
     port: env.PORT,
     userId: env.CIVITAI_USER_ID,

@@ -1,4 +1,4 @@
-import type { Config } from '../config.js';
+import { keyFromFile, type Config } from '../config.js';
 
 /**
  * Per-request authentication context. In HTTP mode each MCP request may carry
@@ -25,8 +25,8 @@ export class AuthContext {
 
   constructor(config: Config, requestKey?: string, regionHeaders: Record<string, string> = {}) {
     this.apiUrl = config.apiUrl;
-    this.apiKey = requestKey ?? config.apiKey;
-    this.keyIsCaller = !!requestKey || (config.transport === 'stdio' && !!config.apiKey);
+    this.apiKey = requestKey ?? config.apiKey ?? keyFromFile(config);
+    this.keyIsCaller = !!requestKey || (config.transport === 'stdio' && !!this.apiKey);
     this.regionHeaders = config.forwardUserBrowsingLevel ? regionHeaders : {};
     this.localUser = config.localUserBrowsingLevel;
     this.configUserId = config.userId;
@@ -55,7 +55,7 @@ export class AuthContext {
   requireKey(): string {
     if (!this.apiKey) {
       throw new Error(
-        'No API key available. Set CIVITAI_API_KEY in the environment, or send an Authorization: Bearer <key> header with the MCP request.'
+        'No API key available. Set CIVITAI_API_KEY (or CIVITAI_API_KEY_FILE) in the environment, or send an Authorization: Bearer <key> header with the MCP request.'
       );
     }
     return this.apiKey;

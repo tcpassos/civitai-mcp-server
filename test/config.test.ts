@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { parseConfig } from '../src/config.js';
 import { bearerFromHeader, AuthContext } from '../src/client/auth.js';
@@ -140,5 +143,37 @@ describe('CIVITAI_API_KEY filled from an unset variable', () => {
     expect(parseConfig({ CIVITAI_API_KEY: '${CIVITAI_TOKEN}' }).apiKey).toBeUndefined();
     expect(parseConfig({ CIVITAI_API_KEY: '${CIVITAI_TOKEN:-}' }).apiKey).toBeUndefined();
     expect(parseConfig({ CIVITAI_API_KEY: ' abc ' }).apiKey).toBe('abc');
+  });
+});
+
+describe('CIVITAI_API_KEY_FILE', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'civitai-key-'));
+  const file = join(dir, 'civitai.key');
+
+  it('a stdio server reads the file on every request when the env key is unset', () => {
+    const config = parseConfig({ MCP_TRANSPORT: 'stdio', CIVITAI_API_KEY_FILE: file });
+    rmSync(file, { force: true });
+    expect(new AuthContext(config).apiKey).toBeUndefined();
+    writeFileSync(file, ' filekey \r\nignored\n');
+    const auth = new AuthContext(config);
+    expect(auth.apiKey).toBe('filekey');
+    expect(auth.keyIsCaller).toBe(true);
+    writeFileSync(file, 'newkey');
+    expect(new AuthContext(config).apiKey).toBe('newkey');
+    writeFileSync(file, '\n');
+    expect(new AuthContext(config).apiKey).toBeUndefined();
+  });
+
+  it('the env key wins, and an unexpanded placeholder is no file', () => {
+    writeFileSync(file, 'filekey');
+    const config = parseConfig({ MCP_TRANSPORT: 'stdio', CIVITAI_API_KEY: 'envkey', CIVITAI_API_KEY_FILE: file });
+    expect(new AuthContext(config).apiKey).toBe('envkey');
+    expect(parseConfig({ CIVITAI_API_KEY_FILE: '${KEY_FILE:-}' }).apiKeyFile).toBeUndefined();
+  });
+
+  it('is ignored over HTTP', () => {
+    writeFileSync(file, 'filekey');
+    const config = parseConfig({ MCP_TRANSPORT: 'http', CIVITAI_API_KEY_FILE: file });
+    expect(new AuthContext(config).apiKey).toBeUndefined();
   });
 });
