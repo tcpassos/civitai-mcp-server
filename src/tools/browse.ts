@@ -12,7 +12,14 @@ import {
   type ImageLite,
   type ImageResource,
 } from '../lib/format.js';
-import { allowsAllLevels, TrpcError, type TrpcClient } from '../client/trpc.js';
+import {
+  allowsAllLevels,
+  CONTENT_LEVELS,
+  narrowBrowsingLevel,
+  TrpcError,
+  type ContentLevel,
+  type TrpcClient,
+} from '../client/trpc.js';
 import type { AuthContext } from '../client/auth.js';
 import {
   isBlockedImage,
@@ -125,6 +132,37 @@ async function linkedResources(id: number, trpc: TrpcClient, auth: AuthContext):
   }
 }
 
+/**
+ * The browsing-level rule search_images and get_image follow, stated in both tool
+ * descriptions so a caller is not left to infer it from missing results.
+ */
+const IMAGE_LEVEL_NOTE =
+  'Content rating: results are limited to the site\'s public default level (PG), including your own images, ' +
+  'unless this server runs with FORWARD_USER_BROWSING_LEVEL or LOCAL_USER_BROWSING_LEVEL on; then it uses your account\'s browsing level, ' +
+  'which the site still caps at PG-13 where it restricts mature content by region. ' +
+  'An API key\'s scope (even a Full key) does not raise the level. ' +
+  '`contentLevel` narrows a request to the ratings you list, within that level; it never raises it.';
+
+const contentLevelArg = z
+  .array(z.enum(Object.keys(CONTENT_LEVELS) as [ContentLevel, ...ContentLevel[]]))
+  .min(1)
+  .optional()
+  .describe(
+    'Only these ratings (PG, PG13, R, X, XXX). Narrows within your browsing level and never goes above it; ' +
+      'a rating your level does not allow is dropped, and a request that leaves none is an error.'
+  );
+
+/** The narrowed level for this request; refuses a request that leaves no rating allowed. */
+async function requestLevel(trpc: TrpcClient, requested?: ContentLevel[]): Promise<number | undefined> {
+  const level = narrowBrowsingLevel(await trpc.getBrowsingLevel(), requested);
+  if (level === 0) {
+    throw new Error(
+      `contentLevel ${requested!.join(', ')} allows nothing within the browsing level this server searches at for you; see the tool description.`
+    );
+  }
+  return level;
+}
+
 export const browseTools: ToolModule = (reg) => {
   reg(
     'search_models',
@@ -146,10 +184,18 @@ export const browseTools: ToolModule = (reg) => {
         supportsGeneration: z.boolean().optional().describe('Only models that support on-site generation'),
         limit: z.number().int().min(1).max(100).default(12).describe('Max results to return'),
         cursor: z.string().optional().describe('Pagination cursor from a previous result'),
+        contentLevel: contentLevelArg.describe(
+          'Only these ratings (PG, PG13, R, X, XXX), within your browsing level and never above it. ' +
+            'Models filter only safe-for-work or every level: a list without PG is an error, and anything short of every level returns safe-for-work models.'
+        ),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async (args, { rest, trpc, config }) => {
+      const level = await requestLevel(trpc, args.contentLevel);
+      if (args.contentLevel && level !== undefined && !(level & CONTENT_LEVELS.PG)) {
+        throw new Error('search_models can narrow only to safe-for-work models, so contentLevel must include PG.');
+      }
       // Validate into locals rather than mutating the SDK-parsed input object.
       const type = args.type ? await rest.validateEnum('type', args.type, 'ModelType') : undefined;
       const sort = args.sort ? await rest.validateEnum('sort', args.sort, 'ModelSort') : undefined;
@@ -171,7 +217,7 @@ export const browseTools: ToolModule = (reg) => {
       };
       // /models takes only a boolean nsfw (true = every level), so it is sent
       // only for a user who allows every level. Anything less stays at PG.
-      if (allowsAllLevels(await trpc.getBrowsingLevel())) params.nsfw = true;
+      if (allowsAllLevels(level)) params.nsfw = true;
 
       const data = await rest.get<{ items?: ModelLite[]; metadata?: { nextCursor?: string } }>(
         '/models',
@@ -258,7 +304,8 @@ export const browseTools: ToolModule = (reg) => {
     {
       title: 'Search images',
       description:
-        'Search Civitai images with full generation metadata (prompt, negative, sampler, steps, CFG, seed, resources). Filter by query, model, version, base model, creator, type. Returns nextCursor for pagination.',
+        'Search Civitai images with full generation metadata (prompt, negative, sampler, steps, CFG, seed, resources). Filter by query, model, version, base model, creator, type. Returns nextCursor for pagination. ' +
+        IMAGE_LEVEL_NOTE,
       inputSchema: {
         query: z.string().optional().describe('Free-text search over prompts/tags'),
         modelId: z.number().int().optional().describe('Filter to images made with this model'),
@@ -270,10 +317,12 @@ export const browseTools: ToolModule = (reg) => {
         type: z.string().optional().describe('"image" or "video"'),
         limit: z.number().int().min(1).max(100).default(12).describe('Max results'),
         cursor: z.string().optional().describe('Pagination cursor'),
+        contentLevel: contentLevelArg,
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async (args, { rest, trpc }) => {
+      const browsingLevel = await requestLevel(trpc, args.contentLevel);
       const sort = args.sort ? await rest.validateEnum('sort', args.sort, 'ImageSort') : undefined;
       const period = args.period
         ? await rest.validateEnum('period', args.period, 'MetricTimeframe')
@@ -291,7 +340,7 @@ export const browseTools: ToolModule = (reg) => {
         username: args.username,
         type: args.type,
         cursor: args.cursor,
-        browsingLevel: await trpc.getBrowsingLevel(),
+        browsingLevel,
       });
       const items = data.items ?? [];
       const text =
@@ -312,14 +361,16 @@ export const browseTools: ToolModule = (reg) => {
       title: 'Get image details',
       description:
         'Fetch full generation metadata for image(s) by ID (batch, concurrency 3): prompt, negative prompt, sampler, steps, CFG, seed, and the resources used. There is no /images/:id endpoint upstream; this queries /images?imageId=<id>&withMeta=true. ' +
-        'A new image stays hidden until its scan finishes: with your own API key (MediaRead scope), your own not-yet-scanned image is listed under `processing` instead of failing as not found, your own blocked image under `blocked`, and your own image whose scan failed under `failed`.',
+        'A new image stays hidden until its scan finishes: with your own API key (MediaRead scope), your own not-yet-scanned image is listed under `processing` instead of failing as not found, your own blocked image under `blocked`, and your own image whose scan failed under `failed`. ' +
+        IMAGE_LEVEL_NOTE,
       inputSchema: {
         ids: z.array(z.number().int()).min(1).max(20).describe('Image IDs to fetch'),
+        contentLevel: contentLevelArg,
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async (args, { rest, trpc, config, auth }) => {
-      const browsingLevel = await trpc.getBrowsingLevel();
+      const browsingLevel = await requestLevel(trpc, args.contentLevel);
       const results = await mapWithConcurrency(
         args.ids,
         MAX_CONCURRENCY,
@@ -347,7 +398,7 @@ export const browseTools: ToolModule = (reg) => {
           if (fallback?.kind === 'failed') return { failed: fallback.image };
           if (fallback?.kind === 'hidden') {
             throw new Error(
-              `Image ${id} exists but the image search does not return it for you (for example, it is rated above your browsing level)`
+              `Image ${id} exists but the image search does not return it for you (for example, it is rated above the browsing level this server searches at; see the get_image description)`
             );
           }
           if (fallback?.kind === 'unchecked') {
