@@ -129,6 +129,22 @@ export function browsingLevelFromUser(user: unknown): number | undefined {
   return (u.browsingLevel & ALL_BROWSING_LEVELS) || PUBLIC_BROWSING_LEVEL;
 }
 
+/** The ratings a request may ask for, as NsfwLevel bits. */
+export const CONTENT_LEVELS = { PG: 1, PG13: 2, R: 4, X: 8, XXX: 16 } as const;
+export type ContentLevel = keyof typeof CONTENT_LEVELS;
+
+/**
+ * The level a search runs at when the request names `contentLevel`: the requested
+ * ratings ANDed with the account level (PG when there is none), so a request can
+ * only narrow. 0 means nothing requested is allowed. Undefined when the request
+ * names none, so the account level (or the site default) applies unchanged.
+ */
+export function narrowBrowsingLevel(account: number | undefined, requested?: ContentLevel[]): number | undefined {
+  if (!requested?.length) return account;
+  const mask = requested.reduce((m, r) => m | CONTENT_LEVELS[r], 0);
+  return mask & (account ?? PUBLIC_BROWSING_LEVEL);
+}
+
 /** True only when the user allows every level: the sole case /api/v1/models may get nsfw=true. */
 export function allowsAllLevels(level: number | undefined): boolean {
   return level !== undefined && (level & ALL_BROWSING_LEVELS) === ALL_BROWSING_LEVELS;
@@ -209,11 +225,12 @@ export class TrpcClient {
    * throws: a search must run at the site default rather than fail or widen.
    * An HTTP request on the env fallback key gets no level: that key is the
    * deployment's account, whose preference is not the caller's. Requires
-   * FORWARD_USER_BROWSING_LEVEL and a Cloudflare-fronted request.
+   * FORWARD_USER_BROWSING_LEVEL and a Cloudflare-fronted request, or
+   * LOCAL_USER_BROWSING_LEVEL on the caller's own machine.
    */
   async getBrowsingLevel(): Promise<number | undefined> {
     const key = this.auth.apiKey;
-    if (!key || !this.auth.keyIsCaller || !this.auth.regionKnown()) return undefined;
+    if (!key || !this.auth.mayUseOwnLevel()) return undefined;
     const cacheKey = JSON.stringify([key, this.auth.regionHeaders]);
     const hit = browsingLevelCache.get(cacheKey);
     if (hit && hit.expires > Date.now()) return hit.level;

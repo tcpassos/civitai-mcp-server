@@ -154,6 +154,7 @@ export function createServer(config: Config): BuiltServer {
     { category: 'Utility', mod: whoamiTools },
   ];
   for (const { category, mod } of modules) {
+    if (config.browseOnly && category !== PUBLIC_CATEGORY) continue;
     currentCategory = category;
     mod(reg);
   }

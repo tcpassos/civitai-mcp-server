@@ -243,7 +243,9 @@ describe('FORWARD_USER_BROWSING_LEVEL off (the default)', () => {
     await run('search_images', s);
     await run('search_models', s);
     await run('get_image', s, { ids: [1] });
-    expect(trpc).not.toHaveBeenCalled();
+    // get_image reads the image's linked resources with the caller's key; the
+    // level lookup is what must not happen.
+    expect(trpc.mock.calls.map((c) => c[0])).toEqual(['image.getGenerationData']);
     expect(gets[0]!.params.browsingLevel).toBeUndefined();
     expect(gets[1]!.params).not.toHaveProperty('nsfw');
     expect(gets[2]!.params.browsingLevel).toBeUndefined();
@@ -382,5 +384,130 @@ describe('hosted shape: in-cluster API URL, switch default', () => {
       expect(Object.keys(call.headers).sort()).toEqual(['Authorization', 'Content-Type']);
     }
     expect(sent.filter((c) => c.url.includes('/api/v1/'))).toHaveLength(3);
+  });
+});
+
+describe('LOCAL_USER_BROWSING_LEVEL: the server on the user own machine', () => {
+  const LOCAL = { CIVITAI_API_URL: 'https://x.test', LOCAL_USER_BROWSING_LEVEL: 'true' };
+
+  it('stdio with the env key -> the level of that account, no region header needed', async () => {
+    const s = buildServices(parseConfig({ ...LOCAL, CIVITAI_API_KEY: 'mine', MCP_TRANSPORT: 'stdio' }));
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 7 });
+    await run('search_images', s);
+    await run('get_image', s, { ids: [10] });
+    expect(gets.map((g) => g.params.browsingLevel)).toEqual([7, 7]);
+    expect(s.auth.regionHeaders).toEqual({});
+  });
+
+  it('HTTP with the key on the request -> the level of that account', async () => {
+    const s = servicesFromHeaders(parseConfig(LOCAL), { authorization: 'Bearer k' });
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 3 });
+    await run('search_images', s);
+    expect(gets[0]!.params.browsingLevel).toBe(3);
+  });
+
+  it('still never wider than the account: showNsfw off -> PG, level masked to 31', async () => {
+    const off = buildServices(parseConfig({ ...LOCAL, CIVITAI_API_KEY: 'a', MCP_TRANSPORT: 'stdio' }));
+    const first = stub(off, { showNsfw: false, browsingLevel: 31 });
+    await run('search_images', off);
+    expect(first.gets[0]!.params.browsingLevel).toBe(1);
+    vi.restoreAllMocks();
+    const wide = buildServices(parseConfig({ ...LOCAL, CIVITAI_API_KEY: 'b', MCP_TRANSPORT: 'stdio' }));
+    const second = stub(wide, { showNsfw: true, browsingLevel: 63 });
+    await run('search_images', wide);
+    expect(second.gets[0]!.params.browsingLevel).toBe(31);
+  });
+
+  it('HTTP on the env fallback key -> no level: that key is not the caller', async () => {
+    const s = servicesFromHeaders(parseConfig({ ...LOCAL, CIVITAI_API_KEY: 'deployment' }), {});
+    const { trpc, gets } = stub(s, { showNsfw: true, browsingLevel: 31 });
+    await run('search_images', s);
+    expect(trpc).not.toHaveBeenCalled();
+    expect(gets[0]!.params.browsingLevel).toBeUndefined();
+  });
+
+  it('no key -> no level', async () => {
+    const s = buildServices(parseConfig({ ...LOCAL, MCP_TRANSPORT: 'stdio' }));
+    const { trpc, gets } = stub(s, { showNsfw: true, browsingLevel: 31 });
+    await run('search_images', s);
+    expect(trpc).not.toHaveBeenCalled();
+    expect(gets[0]!.params.browsingLevel).toBeUndefined();
+  });
+});
+
+describe('image reads ask for flat generation data', () => {
+  it('search_images and get_image send flatMeta with withMeta', async () => {
+    const s = svc();
+    const { gets } = stub(s, null);
+    await run('search_images', s);
+    await run('get_image', s, { ids: [10] });
+    expect(gets.map((g) => [g.params.withMeta, g.params.flatMeta])).toEqual([
+      [true, true],
+      [true, true],
+    ]);
+  });
+});
+
+describe('contentLevel narrows the level, never raises it', () => {
+  const OFF = () => buildServices(parseConfig({ CIVITAI_API_URL: 'https://x.test' }), 'k', US);
+
+  it('cannot exceed the account level: PG|PG13 account asking for PG, R, XXX gets PG', async () => {
+    const s = svc();
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 3 });
+    await run('search_images', s, { contentLevel: ['PG', 'R', 'XXX'] });
+    await run('get_image', s, { ids: [10], contentLevel: ['PG', 'R', 'XXX'] });
+    expect(gets.map((g) => g.params.browsingLevel)).toEqual([1, 1]);
+  });
+
+  it('cannot exceed the PG default when the server sends no account level', async () => {
+    const s = OFF();
+    const { gets } = stub(s, null);
+    await run('search_images', s, { contentLevel: ['PG', 'PG13', 'R', 'X', 'XXX'] });
+    expect(gets[0]!.params.browsingLevel).toBe(1);
+  });
+
+  it('cannot exceed for search_models: a PG|PG13 account asking for every level gets no nsfw', async () => {
+    const s = svc();
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 3 });
+    await run('search_models', s, { contentLevel: ['PG', 'PG13', 'R', 'X', 'XXX'] });
+    expect(gets[0]!.params).not.toHaveProperty('nsfw');
+  });
+
+  it('narrows a mature account: L=31 asking for PG, PG13 sends 3, and search_models drops nsfw', async () => {
+    const s = svc();
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 31 });
+    await run('search_images', s, { contentLevel: ['PG', 'PG13'] });
+    await run('search_models', s, { contentLevel: ['PG', 'PG13'] });
+    expect(gets[0]!.params.browsingLevel).toBe(3);
+    expect(gets[1]!.params).not.toHaveProperty('nsfw');
+  });
+
+  it('L=31 asking for every level keeps nsfw=true on search_models', async () => {
+    const s = svc();
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 31 });
+    await run('search_models', s, { contentLevel: ['PG', 'PG13', 'R', 'X', 'XXX'] });
+    expect(gets[0]!.params.nsfw).toBe(true);
+  });
+
+  it('a request that leaves nothing within the level is refused, with no site call', async () => {
+    const s = svc();
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 3 });
+    await expect(run('search_images', s, { contentLevel: ['R'] })).rejects.toThrow(/contentLevel/);
+    await expect(run('get_image', s, { ids: [1], contentLevel: ['X'] })).rejects.toThrow(/contentLevel/);
+    expect(gets).toEqual([]);
+  });
+
+  it('search_models refuses a level it cannot express (mature-only)', async () => {
+    const s = svc();
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 31 });
+    await expect(run('search_models', s, { contentLevel: ['X'] })).rejects.toThrow(/contentLevel/);
+    expect(gets).toEqual([]);
+  });
+
+  it('no contentLevel -> unchanged: the account level is sent as before', async () => {
+    const s = svc();
+    const { gets } = stub(s, { showNsfw: true, browsingLevel: 7 });
+    await run('search_images', s);
+    expect(gets[0]!.params.browsingLevel).toBe(7);
   });
 });

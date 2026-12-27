@@ -1,4 +1,4 @@
-import type { Config } from '../config.js';
+import { keyFromFile, type Config } from '../config.js';
 
 /**
  * Per-request authentication context. In HTTP mode each MCP request may carry
@@ -19,20 +19,31 @@ export class AuthContext {
   readonly keyIsCaller: boolean;
   /** Region headers of the incoming request, forwarded unchanged on every site call. Empty when FORWARD_USER_BROWSING_LEVEL is off. */
   readonly regionHeaders: Record<string, string>;
+  private readonly localUser: boolean;
   private readonly configUserId: number | undefined;
   private cachedSelfId: number | undefined;
 
   constructor(config: Config, requestKey?: string, regionHeaders: Record<string, string> = {}) {
     this.apiUrl = config.apiUrl;
-    this.apiKey = requestKey ?? config.apiKey;
-    this.keyIsCaller = !!requestKey || (config.transport === 'stdio' && !!config.apiKey);
+    this.apiKey = requestKey ?? config.apiKey ?? keyFromFile(config);
+    this.keyIsCaller = !!requestKey || (config.transport === 'stdio' && !!this.apiKey);
     this.regionHeaders = config.forwardUserBrowsingLevel ? regionHeaders : {};
+    this.localUser = config.localUserBrowsingLevel;
     this.configUserId = config.userId;
   }
 
   /** Whether the request arrived through Cloudflare with the switch on. */
   regionKnown(): boolean {
     return !!this.regionHeaders['cf-ipcountry'];
+  }
+
+  /**
+   * Whether searches may use the caller's own browsing level: the key is the
+   * caller's, and either the request's region is known or the server runs on
+   * the caller's own machine (LOCAL_USER_BROWSING_LEVEL).
+   */
+  mayUseOwnLevel(): boolean {
+    return this.keyIsCaller && (this.localUser || this.regionKnown());
   }
 
   /** Whether an API key is available for authenticated calls. */
@@ -44,7 +55,7 @@ export class AuthContext {
   requireKey(): string {
     if (!this.apiKey) {
       throw new Error(
-        'No API key available. Set CIVITAI_API_KEY in the environment, or send an Authorization: Bearer <key> header with the MCP request.'
+        'No API key available. Set CIVITAI_API_KEY (or CIVITAI_API_KEY_FILE) in the environment, or send an Authorization: Bearer <key> header with the MCP request.'
       );
     }
     return this.apiKey;
